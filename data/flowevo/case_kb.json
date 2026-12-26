@@ -1,0 +1,30 @@
+[
+  {
+    "case_id": "CASE-001",
+    "title": "New TLS streaming app cluster",
+    "kind": "candidate_new_class",
+    "summary": "High compactness unknown cluster distant from known classes with balanced packet lengths.",
+    "resolution": "Approved label C6_new_app and updated CM-LRA S0->S1 with old_acc_drop=0.74pp."
+  },
+  {
+    "case_id": "CASE-002",
+    "title": "App version update drift near known class",
+    "kind": "possible_drift",
+    "summary": "Cluster sits close to existing class C0 prototype under TLS 1.3 version update.",
+    "resolution": "Paused new-class creation and flagged for drift review."
+  },
+  {
+    "case_id": "CASE-003",
+    "title": "High empty flow rate preprocessing fault",
+    "kind": "preprocessing_fault",
+    "summary": "Empty flow rate exceeded 15% across multiple classes due to extractor failure.",
+    "resolution": "Halted continual updates and alerted pipeline operator."
+  },
+  {
+    "case_id": "CASE-004",
+    "title": "Asymmetric replay directional forgetting rollback",
+    "kind": "rollback",
+    "summary": "Candidate failed gate with old_acc_drop=7.89pp and high old-to-new directional error rate.",
+    "resolution": "Rolled back automatically and verified symmetric SVD-INT8 codec flag."
+  }
+]

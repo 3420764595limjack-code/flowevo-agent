@@ -1,257 +1,134 @@
-# 🧰 AI Agent Service Toolkit
+# FlowEvo-Agent
 
-[![build status](https://github.com/JoshuaC215/agent-service-toolkit/actions/workflows/test.yml/badge.svg)](https://github.com/JoshuaC215/agent-service-toolkit/actions/workflows/test.yml) [![codecov](https://codecov.io/github/JoshuaC215/agent-service-toolkit/graph/badge.svg?token=5MTJSYWD05)](https://codecov.io/github/JoshuaC215/agent-service-toolkit) [![Python Version](https://img.shields.io/python/required-version-toml?tomlFilePath=https%3A%2F%2Fraw.githubusercontent.com%2FJoshuaC215%2Fagent-service-toolkit%2Frefs%2Fheads%2Fmain%2Fpyproject.toml)](https://github.com/JoshuaC215/agent-service-toolkit/blob/main/pyproject.toml)
-[![GitHub License](https://img.shields.io/github/license/JoshuaC215/agent-service-toolkit)](https://github.com/JoshuaC215/agent-service-toolkit/blob/main/LICENSE) [![Streamlit App](https://static.streamlit.io/badges/streamlit_badge_black_red.svg)](https://agent-service-toolkit.streamlit.app/)
+**会持续学习的加密流量分析助手（LLM 自主调查 + 开放集发现 + CM-LRA 低存储类增量学习）**
 
-A full toolkit for running an AI agent service built with LangGraph, FastAPI and Streamlit.
+> *Discover unknown traffic. Investigate changes. Continuously evolve classification.*
 
-It includes a [LangGraph](https://langchain-ai.github.io/langgraph/) agent, a [FastAPI](https://fastapi.tiangolo.com/) service to serve it, a client to interact with the service, and a [Streamlit](https://streamlit.io/) app that uses the client to provide a chat interface. Data structures and settings are built with [Pydantic](https://github.com/pydantic/pydantic).
+FlowEvo-Agent 将自研的 **CM-LRA**（双轴低秩压缩潜空间回放 + PiSSA-LoRA 时序适配 + GCV 解析岭回归分类头）封装为 **快慢双通路（Fast/Slow Dual-Path）** 智能体系统，基于 [agent-service-toolkit](https://github.com/JoshuaC215/agent-service-toolkit)（MIT License）、**LangGraph**、**FastMCP**、**FastAPI**、**SQLite**、**tshark** 与 **Streamlit** 构建。
 
-This project offers a template for you to easily build and run your own agents using the LangGraph framework. It demonstrates a complete setup from agent definition to user interface, making it easier to get started with LangGraph-based projects by providing a full, robust toolkit.
+---
 
-**[🎥 Watch a video walkthrough of the repo and app](https://www.youtube.com/watch?v=pdYVHw_YCNY)**
+## 一、系统架构
 
-## Overview
+```text
+[离线/准实时 PCAP 接入层 — workers/]
+原始未过滤 .pcap
+  └─ pcap_to_tls_sessions.py（单遍并发扫描 + 8 线程并行 tshark 4.2.2 切分 TLS 会话）
+       └─ pcap_to_embeddings.py（pylmy: Scapy → SNI 置零 + IP/端口剥离 → PMI 双分支图 → MixTemporalGNN 前向）
+            └─ 输出 [N, 2048] 特征 + [N, C] 分数 + fusion_source/idx 引用
 
-### [Try the app!](https://agent-service-toolkit.streamlit.app/)
+[快路径 Data Plane — FastAPI 独立服务 :8020，无 LLM]
+  └─ kNN-10 + Ridge Max-Score 联合 OOD 评分（开发集 P95 自动标定）
+       ├─ 已知类 ──▶ 写入 SQLite（prediction_stats）
+       └─ 未知类 ──▶ 写入隔离池（.npy + SQLite quarantine_flows）
 
-<a href="https://agent-service-toolkit.streamlit.app/"><img src="media/app_screenshot.png" width="600" alt="App screenshot"></a>
-
-### Quickstart
-
-Run directly in python
-
-```sh
-# At least one LLM API key is required
-echo 'OPENAI_API_KEY=your_openai_api_key' >> .env
-
-# uv is the recommended way to install agent-service-toolkit, but "pip install ." also works
-# For uv installation options, see: https://docs.astral.sh/uv/getting-started/installation/
-curl -LsSf https://astral.sh/uv/0.13.10/install.sh | sh
-
-# Install dependencies. "uv sync" creates .venv automatically
-uv sync --frozen
-source .venv/bin/activate
-python src/run_service.py
-
-# In another shell
-source .venv/bin/activate
-streamlit run src/streamlit_app.py
+[慢路径 Control Plane — 双模式协同]
+  ├─ AI 自主调查助手（ReAct Tool-Calling，多轮对话记忆）
+  │    └─ 自主编排 5 个只读工具：健康度 / 批次趋势 / 只读 HDBSCAN(persist=False) / LRU-RAG 案例库 / 模型版本
+  └─ LangGraph 持续学习工作流（+ FastMCP :8010）
+       1. 聚类快照导出 ──▶ 每簇独立 clusters/{cluster_id}.npz + cluster_mappings
+       2. 人工审批 HITL ──▶ 批准新类 / 批准并触发 GPU 更新 / 标记已知类误报 / 驳回
+       3. 独立 GPU Worker（pylmy）──▶ 单步 CM-LRA 更新 + 单簇 80/20 留出验证 + Reload 复载校验
+       4. 严格门控发布 ──▶ fail-closed 门控 + 联动 POST /reload（动态重算 kNN-10 与 P95）或自动回滚
 ```
 
-Run with docker
+### 双环境严格隔离
+- **`agent312`（控制面 / MCP / FastAPI 快路径 / Streamlit 中文控制台）**：`langgraph`、`langchain`、`fastapi`、`mcp`、`scikit-learn`（`HDBSCAN` / `NearestNeighbors` / `TF-IDF`）、`streamlit`，**零 `torch` / `torch_geometric`**。
+- **`pylmy`（独立 GPU Worker）**：仅在 `workers/cmlra_worker.py` 与 `workers/pcap_to_embeddings.py` 中只读复用 `TFE-GNN-main/pyg-TFE-GNN-class`，**不修改原论文实验仓库**。
 
-```sh
-echo 'OPENAI_API_KEY=your_openai_api_key' >> .env
-docker compose watch
+---
+
+## 二、已核验实测结果
+
+### 1. 真实未过滤 PCAP 端到端链路（`2,676` 包，`1,142 kB`，`75` 条 TLS 会话）
+- **并行 TLS 会话切分**（`pcap_to_tls_sessions.py`）：由串行 `14.110 s` 提速至 **`1.385 s`（10.2×）**，保留 `75` 条、`empty_flow_rate = 0.0`、`truncated_rate = 0.0`。
+- **严格预处理对齐 + PMI 双分支构图 + RTX 5080 前向**（`pcap_to_embeddings.py`）：截断前调用 `utils_pyg.mask_sni_flow(..., mask_value=0)`（零报错解析 **`56` 个 ClientHello**，将 **`49` 条流的 `49` 个 SNI 字段共 `867` 字节**置零）+ `utils_pyg.remove()` 剥离 IP/端口 + `utils_pyg.construct_graph(w_size=5, k=1)` 构建 PMI 图，耗时 **`6.081 s`** 输出 `[75, 2048]` 特征与 `[75, 6]` 分数。
+- **快路径 `POST /predict`**：`0.7676 ms/flow`，对齐预处理后对不在 `S0` 已知类里的未知应用流量检出 **`75 / 75`（`100.0%`）**。
+
+### 2. 零重训后验 OOD 检测对比（真实 TLS `S0 → S1`，`1,644` 条流，ID 准确率 `98.38%`）
+
+| 方法 | AUROC ↑ | AUPR ↑ | FPR95 ↓ | TPR@FPR5 ↑ | OSCR ↑ |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| 原型余弦距离（初始基线） | 0.9047 | 0.9346 | 43.69% | 61.79% | 0.8901 |
+| Ridge Margin (`top1 - top2`) | 0.9213 | 0.9449 | 28.16% | 59.75% | 0.9128 |
+| Ridge Energy | 0.9228 | 0.9491 | 32.20% | 64.91% | 0.9133 |
+| Ridge Max-Score | 0.9257 | 0.9520 | 29.94% | 65.79% | 0.9163 |
+| kNN-10 余弦距离（单特征最佳） | 0.9392 | 0.9612 | 30.26% | 72.71% | 0.9247 |
+| **融合：`kNN-10 + Ridge Max-Score`** | **0.9536** | **0.9705** | **21.36%** | **79.34%** | **0.9410** |
+
+在 `P95` 阈值标定（`known_FPR = 4.85%`）下，未知类召回率达 **`78.46%`**；`HDBSCAN` 聚出高纯度候选新类簇并自动导出每簇独立的 `.npz` 训练清单。
+
+### 3. 真实 GPU 单步增量更新（`workers/cmlra_worker.py`，RTX 5080）
+- **版本演进**：`v1.0`（`S0`，6 类）→ `v1.1`（`S1`，8 类）
+- **历史记忆载荷**：**`4,313,923 B`**（与原论文 `seed12_v1/s1_memory.pt` 字节数完全一致）
+- **可训练参数**：**`2,752,512`**（`2.75M`）
+- **单步总耗时**：**`60.65 s`**（含 SVD 拟合、对称编解码、3 轮 PiSSA-LoRA、GCV Ridge 与 `reload` 校验）
+- **Reload 复载误差**：**`0.0`**（`reload_verified = True`，门控采用 *fail-closed*，缺失校验默认拒绝发布）
+
+---
+
+## 三、目录结构
+
+```text
+flowevo-agent/
+├── src/
+│   ├── flowevo/
+│   │   ├── config.py          # FLOWEVO_* 配置（端口、阈值、秩、严格模式开关）
+│   │   ├── schemas.py         # Pydantic 数据契约
+│   │   ├── ood.py             # kNN-10 + Ridge Max-Score OOD 与 HDBSCAN 聚类
+│   │   ├── case_rag.py        # 本地历史案例检索 + LRU 中间缓存（TTL + 版本失效）
+│   │   ├── investigator.py    # ReAct 自主调查助手（5 只读工具 + 多轮对话记忆）
+│   │   ├── store.py           # SQLite 存储（版本表、预测统计、批次趋势、隔离池、簇映射、审批、审计日志）
+│   │   ├── engine.py          # CMLRAEngine（OOD、单簇导出、GPU Worker 调度、fail-closed 门控、/reload）
+│   │   ├── mcp_server.py      # 单 FastMCP 服务（7 个工具，端口 8010）
+│   │   └── data_plane.py      # 独立 FastAPI 快路径服务（端口 8020）
+│   ├── agents/flowevo_agent/
+│   │   ├── state.py           # FlowEvoState 状态定义
+│   │   └── graph.py           # LangGraph 控制面（三分支分流 + HITL + 门控/回滚诊断）
+│   └── flowevo_dashboard.py   # Streamlit 三标签页中文控制台（监控演进 / AI 调查助手 / 模型中心）
+├── workers/
+│   ├── pcap_to_tls_sessions.py # 并行 tshark TLS 过滤与会话切分（替代 SplitCap）
+│   ├── pcap_to_embeddings.py   # Scapy → SNI 掩码/IP 剥离 → PMI 双分支图 → CM-LRA 前向（pylmy）
+│   └── cmlra_worker.py         # 独立 GPU 单步增量训练 Worker（支持单簇 80/20 留出验证）
+└── scripts/
+    ├── demo_up.sh              # 一键检查演示库并启动中文控制台
+    ├── seed_demo_data.py       # 一键灌入真实 TLS 演示数据与每簇映射
+    ├── auto_trigger.py         # 定时 / 未知率超阈值自动触发器（带冷却防抖）
+    └── run_closed_loop_demo.py # LangGraph HITL 闭环演示（Promote + Rollback）
 ```
 
-### Architecture Diagram
+---
 
-<img src="media/agent_architecture.png" width="600" alt="Agent architecture diagram">
+## 四、快速启动
 
-### Key Features
+```bash
+cd /home/ll/lmy/agent-lmy/flowevo-agent
 
-1. **LangGraph Agent and latest features**: A customizable agent built using the LangGraph framework. Implements the latest LangGraph v1.0 features including human in the loop with `interrupt()`, flow control with `Command`, long-term memory with `Store`, and `langgraph-supervisor`.
-1. **FastAPI Service**: Serves the agent with both streaming and non-streaming endpoints.
-1. **Advanced Streaming**: A novel approach to support both token-based and message-based streaming.
-1. **AG-UI Protocol Support**: Every agent is also served over the [AG-UI protocol](https://docs.ag-ui.com) for connecting AG-UI compatible frontends like CopilotKit - see [docs](docs/AGUI.md).
-1. **Streamlit Interface**: Provides a user-friendly chat interface for interacting with the agent, including voice input and output.
-1. **Multiple Agent Support**: Run multiple agents in the service and call by URL path. Available agents and models are described in `/info`
-1. **Asynchronous Design**: Utilizes async/await for efficient handling of concurrent requests.
-1. **Content Moderation**: Implements Safeguard for content moderation (requires Groq API key).
-1. **RAG Agent**: A basic RAG agent implementation using ChromaDB (optional `rag` extra) - see [docs](docs/RAG_Assistant.md).
-1. **Chat History**: Lists a user's previous conversations per agent via `/threads`, with a "Previous Chats" sidebar in the Streamlit app.
-1. **Feedback Mechanism**: Includes a star-based feedback system integrated with LangSmith.
-1. **Docker Support**: Includes Dockerfiles and a docker compose file for easy development and deployment.
-1. **Testing**: Includes robust unit and integration tests for the full repo.
+# 0. 一键启动中文控制台（自动灌入真实 TLS 演示数据）
+./scripts/demo_up.sh
 
-### Key Files
+# 1. 启动 FastMCP 工具服务（:8010）
+PYTHONPATH=src conda run -n agent312 python -m flowevo.mcp_server
 
-The repository is structured as follows:
+# 2. 启动 FastAPI 快路径推理服务（:8020）
+PYTHONPATH=src conda run -n agent312 python -m flowevo.data_plane
 
-- `src/agents/`: Defines several agents with different capabilities
-- `src/schema/`: Defines the protocol schema
-- `src/core/`: Core modules including LLM definition and settings
-- `src/service/service.py`: FastAPI service to serve the agents
-- `src/client/client.py`: Client to interact with the agent service
-- `src/streamlit_app.py`: Streamlit app providing a chat interface
-- `tests/`: Unit and integration tests
+# 3. 从原始未过滤 PCAP 切分 TLS 会话并提取 PMI 双分支图特征直推快路径
+python3 workers/pcap_to_tls_sessions.py --input raw.pcap --output-dir /tmp/tls_sessions
+conda run -n pylmy python workers/pcap_to_embeddings.py \
+  --manifest /tmp/tls_sessions/manifest.json \
+  --delivery /path/to/s0_delivery.pt \
+  --output-npz /tmp/tls_emb.npz \
+  --output-fusion-pt /tmp/tls_fusion.pt \
+  --post-predict http://127.0.0.1:8020/predict
 
-## Setup and Usage
-
-1. Clone the repository:
-
-   ```sh
-   git clone https://github.com/JoshuaC215/agent-service-toolkit.git
-   cd agent-service-toolkit
-   ```
-
-2. Set up environment variables:
-   Create a `.env` file in the root directory. At least one LLM API key or configuration is required. See the [`.env.example` file](./.env.example) for a full list of available environment variables, including a variety of model provider API keys, header-based authentication, LangSmith tracing, testing and development modes, and OpenWeatherMap API key.
-
-3. You can now run the agent service and the Streamlit app locally, either with Docker or just using Python. The Docker setup is recommended for simpler environment setup and immediate reloading of the services when you make changes to your code.
-
-### Additional setup for specific AI providers
-
-- [Setting up Ollama](docs/Ollama.md)
-- [Running local models on local hardware (vLLM / SGLang)](docs/Local_GPU_Deployment.md)
-- [Setting up VertexAI](docs/VertexAI.md)
-- [Setting up RAG with ChromaDB](docs/RAG_Assistant.md)
-
-### Building or customizing your own agent
-
-To customize the agent for your own use case:
-
-1. Add your new agent to the `src/agents` directory. You can copy `research_assistant.py` or `chatbot.py` and modify it to change the agent's behavior and tools.
-1. Import and add your new agent to the `agents` dictionary in `src/agents/agents.py`. Your agent can be called by `/<your_agent_name>/invoke` or `/<your_agent_name>/stream`.
-1. Adjust the Streamlit interface in `src/streamlit_app.py` to match your agent's capabilities.
-
-### Handling Private Credential files
-
-If your agents or chosen LLM require file-based credential files or certificates, the `privatecredentials/` has been provided for your development convenience. All contents, excluding the `.gitkeep` files, are ignored by git and docker's build process. See [Working with File-based Credentials](docs/File_Based_Credentials.md) for suggested use.
-
-### Docker Setup
-
-This project includes a Docker setup for easy development and deployment. The `compose.yaml` file defines three services: `postgres`, `agent_service` and `streamlit_app`. The `Dockerfile` for each service is in their respective directories.
-
-For local development, we recommend using [docker compose watch](https://docs.docker.com/compose/file-watch/). This feature allows for a smoother development experience by automatically updating your containers when changes are detected in your source code.
-
-1. Make sure you have Docker and Docker Compose (>= [v2.23.0](https://docs.docker.com/compose/release-notes/#2230)) installed on your system.
-
-2. Create a `.env` file from the `.env.example`. At minimum, you need to provide an LLM API key (e.g., OPENAI_API_KEY).
-
-   ```sh
-   cp .env.example .env
-   # Edit .env to add your API keys
-   ```
-
-3. Build and launch the services in watch mode:
-
-   ```sh
-   docker compose watch
-   ```
-
-   This will automatically:
-   - Start a PostgreSQL database service that the agent service connects to
-   - Start the agent service with FastAPI
-   - Start the Streamlit app for the user interface
-
-4. The services will now automatically update when you make changes to your code:
-   - Changes in the relevant python files and directories will trigger updates for the relevant services.
-   - NOTE: If you make changes to the `pyproject.toml` or `uv.lock` files, you will need to rebuild the services by running `docker compose up --build`.
-
-5. Access the Streamlit app by navigating to `http://localhost:8501` in your web browser.
-
-6. The agent service API will be available at `http://0.0.0.0:8080`. You can also use the OpenAPI docs at `http://0.0.0.0:8080/redoc`.
-
-7. Use `docker compose down` to stop the services.
-
-This setup allows you to develop and test your changes in real-time without manually restarting the services.
-
-### Building other apps on the AgentClient
-
-The repo includes a generic `src/client/client.AgentClient` that can be used to interact with the agent service. This client is designed to be flexible and can be used to build other apps on top of the agent. It supports both synchronous and asynchronous invocations, and streaming and non-streaming requests.
-
-See the `src/run_client.py` file for full examples of how to use the `AgentClient`. A quick example:
-
-```python
-from client import AgentClient
-client = AgentClient()
-
-response = client.invoke("Tell me a brief joke?")
-response.pretty_print()
-# ================================== Ai Message ==================================
-#
-# A man walked into a library and asked the librarian, "Do you have any books on Pavlov's dogs and Schrödinger's cat?"
-# The librarian replied, "It rings a bell, but I'm not sure if it's here or not."
-
+# 4. 运行 LangGraph HITL 闭环演示（上线 + 回滚）
+OPENAI_API_KEY=sk-demo-not-used conda run -n agent312 python scripts/run_closed_loop_demo.py
 ```
 
-### Development with LangGraph Studio
+---
 
-The agent supports [LangGraph Studio](https://langchain-ai.github.io/langgraph/concepts/langgraph_studio/), the IDE for developing agents in LangGraph.
+## 五、致谢与许可
 
-`langgraph-cli[inmem]` is installed with `uv sync`. You can simply add your `.env` file to the root directory as described above, and then launch LangGraph Studio with `langgraph dev`. Customize `langgraph.json` as needed. See the [local quickstart](https://langchain-ai.github.io/langgraph/cloud/how-tos/studio/quick_start/#local-development-server) to learn more.
-
-### Local development without Docker
-
-You can also run the agent service and the Streamlit app locally without Docker, just using a Python virtual environment.
-
-1. Create a virtual environment and install dependencies:
-
-   ```sh
-   uv sync --frozen
-   source .venv/bin/activate
-   ```
-
-2. Run the FastAPI server:
-
-   ```sh
-   python src/run_service.py
-   ```
-
-3. In a separate terminal, run the Streamlit app:
-
-   ```sh
-   streamlit run src/streamlit_app.py
-   ```
-
-4. Open your browser and navigate to the URL provided by Streamlit (usually `http://localhost:8501`).
-
-## Projects built with or inspired by agent-service-toolkit
-
-The following are a few of the public projects that drew code or inspiration from this repo.
-
-- **[PolyRAG](https://github.com/QuentinFuxa/PolyRAG)** - Extends agent-service-toolkit with RAG capabilities over both PostgreSQL databases and PDF documents.
-- **[alexrisch/agent-web-kit](https://github.com/alexrisch/agent-web-kit)** - A Next.JS frontend for agent-service-toolkit
-- **[raushan-in/dapa](https://github.com/raushan-in/dapa)** - Digital Arrest Protection App (DAPA) enables users to report financial scams and frauds efficiently via a user-friendly platform.
-
-**Please create a pull request editing the README or open a discussion with any new ones to be added!** Would love to include more projects.
-
-## Contributing
-
-Contributions are welcome! Please feel free to submit a Pull Request.
-
-**A note on how this repo is maintained:** this is a solo-maintainer project, and issues, PRs, and discussions are triaged on a roughly biweekly cycle with help from an AI maintenance agent. Thanks for your patience if responses take a week or two — I will do my best to respond to truly urgent issues (vulnerability reports, etc.) or in-progress PRs within a few days. The full automation playbooks are versioned in [`docs/maintenance/`](docs/maintenance/) if you're curious how it works.
-
-Currently the tests need to be run using the local development without Docker setup. To run the tests for the agent service:
-
-1. Ensure you're in the project root directory and have activated your virtual environment.
-
-2. Install the development dependencies and pre-commit hooks:
-
-   ```sh
-   uv sync --frozen
-   pre-commit install
-   ```
-
-3. Run the tests using pytest:
-
-   ```sh
-   pytest
-   ```
-
-### Smoke testing optional dependencies
-
-Some integrations aren't exercised by the unit suite or the default CI run because they
-need real infrastructure: the Postgres and MongoDB checkpointers, the AG-UI endpoint, and
-LangFuse tracing. `scripts/smoke_test.sh` spins up each dependency in Docker, runs the
-service against it, verifies the integration end-to-end (including a check that the
-intended backend was actually used, not a silent SQLite fallback), and tears it down.
-
-```sh
-./scripts/smoke_test.sh                 # default: postgres, mongo, agui
-./scripts/smoke_test.sh mongo           # a single target
-./scripts/smoke_test.sh langfuse        # heavy: starts LangFuse's full self-host stack
-./scripts/smoke_test.sh all             # everything, including langfuse
-```
-
-These are opt-in confidence checks for a maintainer or agent — not part of CI. Run the
-target that matches what you changed rather than the whole set. The optional add-on
-compose files live in `docker/` (e.g. `docker/compose.mongo.yaml`), layered on top of the
-default `compose.yaml` so the default stack stays lightweight.
-
-## License
-
-This project is licensed under the MIT License - see the LICENSE file for details.
+- 本项目基于 [JoshuaC215/agent-service-toolkit](https://github.com/JoshuaC215/agent-service-toolkit) 构建并保留其 [MIT License](LICENSE)。
+- 底层图时序骨干与加密流量持续学习算法复用自 TFE-GNN 与自研 CM-LRA 框架。

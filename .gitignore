@@ -196,3 +196,12 @@ smoke_live_app_failure.png
 
 # Claude Code agent worktrees (ephemeral, per-agent git checkouts)
 .claude/worktrees/
+
+# FlowEvo local runtime artifacts
+data/flowevo/quarantine/
+data/flowevo/clusters/
+data/flowevo/candidates/
+pdfdir/
+*.npy
+*.npz
+*.pt
