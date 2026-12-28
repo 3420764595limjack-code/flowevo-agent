@@ -14,7 +14,7 @@ FlowEvo-Agent 将自研的 **CM-LRA**（双轴低秩压缩潜空间回放 + PiSS
 [离线/准实时 PCAP 接入层 — workers/]
 原始未过滤 .pcap
   └─ pcap_to_tls_sessions.py（单遍并发扫描 + 8 线程并行 tshark 4.2.2 切分 TLS 会话）
-       └─ pcap_to_embeddings.py（pylmy: Scapy → SNI 置零 + IP/端口剥离 → PMI 双分支图 → MixTemporalGNN 前向）
+       └─ pcap_to_embeddings.py（Python 3.10: Scapy → SNI 置零 + IP/端口剥离 → PMI 双分支图 → MixTemporalGNN 前向）
             └─ 输出 [N, 2048] 特征 + [N, C] 分数 + fusion_source/idx 引用
 
 [快路径 Data Plane — FastAPI 独立服务 :8020，无 LLM]
@@ -28,13 +28,13 @@ FlowEvo-Agent 将自研的 **CM-LRA**（双轴低秩压缩潜空间回放 + PiSS
   └─ LangGraph 持续学习工作流（+ FastMCP :8010）
        1. 聚类快照导出 ──▶ 每簇独立 clusters/{cluster_id}.npz + cluster_mappings
        2. 人工审批 HITL ──▶ 批准新类 / 批准并触发 GPU 更新 / 标记已知类误报 / 驳回
-       3. 独立 GPU Worker（pylmy）──▶ 单步 CM-LRA 更新 + 单簇 80/20 留出验证 + Reload 复载校验
+       3. 独立 GPU Worker（Python 3.10）──▶ 单步 CM-LRA 更新 + 单簇 80/20 留出验证 + Reload 复载校验
        4. 严格门控发布 ──▶ fail-closed 门控 + 联动 POST /reload（动态重算 kNN-10 与 P95）或自动回滚
 ```
 
 ### 双环境严格隔离
-- **`agent312`（控制面 / MCP / FastAPI 快路径 / Streamlit 中文控制台）**：`langgraph`、`langchain`、`fastapi`、`mcp`、`scikit-learn`（`HDBSCAN` / `NearestNeighbors` / `TF-IDF`）、`streamlit`，**零 `torch` / `torch_geometric`**。
-- **`pylmy`（独立 GPU Worker）**：仅在 `workers/cmlra_worker.py` 与 `workers/pcap_to_embeddings.py` 中只读复用 `TFE-GNN-main/pyg-TFE-GNN-class`，**不修改原论文实验仓库**。
+- **`Python 3.12`（控制面 / MCP / FastAPI 快路径 / Streamlit 中文控制台）**：`langgraph`、`langchain`、`fastapi`、`mcp`、`scikit-learn`（`HDBSCAN` / `NearestNeighbors` / `TF-IDF`）、`streamlit`，**零 `torch` / `torch_geometric`**。
+- **`Python 3.10`（独立 GPU Worker）**：仅在 `workers/cmlra_worker.py` 与 `workers/pcap_to_embeddings.py` 中只读复用 `TFE-GNN-main/pyg-TFE-GNN-class`，**不修改原论文实验仓库**。
 
 ---
 
@@ -88,7 +88,7 @@ flowevo-agent/
 │   └── flowevo_dashboard.py   # Streamlit 三标签页中文控制台（监控演进 / AI 调查助手 / 模型中心）
 ├── workers/
 │   ├── pcap_to_tls_sessions.py # 并行 tshark TLS 过滤与会话切分（替代 SplitCap）
-│   ├── pcap_to_embeddings.py   # Scapy → SNI 掩码/IP 剥离 → PMI 双分支图 → CM-LRA 前向（pylmy）
+│   ├── pcap_to_embeddings.py   # Scapy → SNI 掩码/IP 剥离 → PMI 双分支图 → CM-LRA 前向（Python 3.10）
 │   └── cmlra_worker.py         # 独立 GPU 单步增量训练 Worker（支持单簇 80/20 留出验证）
 └── scripts/
     ├── demo_up.sh              # 一键检查演示库并启动中文控制台
@@ -107,23 +107,23 @@ cd /home/ll/lmy/agent-lmy/flowevo-agent
 # 0. 一键启动中文控制台（自动灌入真实 TLS 演示数据）
 ./scripts/demo_up.sh
 
-# 1. 启动 FastMCP 工具服务（:8010）
-PYTHONPATH=src conda run -n agent312 python -m flowevo.mcp_server
+# 1. 启动 FastMCP 工具服务（:8010，Python 3.12）
+PYTHONPATH=src python3.12 -m flowevo.mcp_server
 
-# 2. 启动 FastAPI 快路径推理服务（:8020）
-PYTHONPATH=src conda run -n agent312 python -m flowevo.data_plane
+# 2. 启动 FastAPI 快路径推理服务（:8020，Python 3.12）
+PYTHONPATH=src python3.12 -m flowevo.data_plane
 
-# 3. 从原始未过滤 PCAP 切分 TLS 会话并提取 PMI 双分支图特征直推快路径
+# 3. 从原始未过滤 PCAP 切分 TLS 会话并提取 PMI 双分支图特征直推快路径（Worker 使用 Python 3.10）
 python3 workers/pcap_to_tls_sessions.py --input raw.pcap --output-dir /tmp/tls_sessions
-conda run -n pylmy python workers/pcap_to_embeddings.py \
+python3.10 workers/pcap_to_embeddings.py \
   --manifest /tmp/tls_sessions/manifest.json \
   --delivery /path/to/s0_delivery.pt \
   --output-npz /tmp/tls_emb.npz \
   --output-fusion-pt /tmp/tls_fusion.pt \
   --post-predict http://127.0.0.1:8020/predict
 
-# 4. 运行 LangGraph HITL 闭环演示（上线 + 回滚）
-OPENAI_API_KEY=sk-demo-not-used conda run -n agent312 python scripts/run_closed_loop_demo.py
+# 4. 运行 LangGraph HITL 闭环演示（上线 + 回滚，Python 3.12）
+OPENAI_API_KEY=sk-demo-not-used python3.12 scripts/run_closed_loop_demo.py
 ```
 
 ---
