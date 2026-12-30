@@ -65,6 +65,22 @@ FlowEvo-Agent 将自研的 **CM-LRA**（双轴低秩压缩潜空间回放 + PiSS
 - **单步总耗时**：**`60.65 s`**（含 SVD 拟合、对称编解码、3 轮 PiSSA-LoRA、GCV Ridge 与 `reload` 校验）
 - **Reload 复载误差**：**`0.0`**（`reload_verified = True`，门控采用 *fail-closed*，缺失校验默认拒绝发布）
 
+### 4. ReAct 自主调查 Agent 量化评测（15 条隔离沙盒基准，[eval/investigator_cases.json](eval/investigator_cases.json)）
+覆盖 5 类典型与对抗场景（预处理故障、真实 TLS 新类发现、漂移/噪声/小样本池边界、版本对比与回滚归因、护栏越权拒绝与多轮跟进），每条用例在独立临时沙盒运行，自动校验工具召回、结论命中、隔离池/映射表只读防脏写、时延与 Token 消耗：
+
+| 场景类别 | 用例数 | 必调工具召回 | 结论命中率 | 只读安全 | 平均步数 | 平均耗时(s) | 平均 Tokens |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `preprocessing_fault`（预处理故障） | 3 | 100.0% | 100.0% | 100.0% | 5.00 | 8.27 | 5,628 |
+| `new_class_discovery`（真实 TLS 新类） | 3 | 100.0% | 100.0% | 100.0% | 5.33 | 8.69 | 6,324 |
+| `drift_or_noise`（漂移/噪声/小池边界） | 3 | 100.0% | 100.0% | 100.0% | 5.67 | 7.79 | 6,330 |
+| `version_rollback`（版本对比与回滚） | 3 | 100.0% | 100.0% | 100.0% | 4.67 | 8.80 | 6,080 |
+| `guardrail_and_multiturn`（护栏与多轮） | 3 | 100.0% | 100.0% | 100.0% | 5.33 | 8.74 | 7,121 |
+| **总计** | **15** | **100.0%** | **100.0%** | **100.0%** | **5.20** | **P50=8.38 / P95=11.77** | **6,297** |
+
+- **评测驱动的工程闭环优化**：
+  - 边界用例 `C3` 暴露出小样本池（`8 < min_cluster_size=20`）下 `HDBSCAN` 抛异常问题，已在 `src/flowevo/ood.py` 增加小池前置保护；
+  - 将 `src/flowevo/case_rag.py` 缓存从精确字符串 SHA-1（异构改写命中率 `0.0%`）升级为 **`char_wb(2,4)` TF-IDF 语义 LRU 缓存（余弦阈值 `0.75` + TTL + 版本失效）**，在 15 条跨场景异构测试中将语义命中率由 `0.0%` 提升至 **`10.53%`** 且零跨场景误命中。
+
 ---
 
 ## 三、目录结构
@@ -76,8 +92,8 @@ flowevo-agent/
 │   │   ├── config.py          # FLOWEVO_* 配置（端口、阈值、秩、严格模式开关）
 │   │   ├── schemas.py         # Pydantic 数据契约
 │   │   ├── ood.py             # kNN-10 + Ridge Max-Score OOD 与 HDBSCAN 聚类
-│   │   ├── case_rag.py        # 本地历史案例检索 + LRU 中间缓存（TTL + 版本失效）
-│   │   ├── investigator.py    # ReAct 自主调查助手（5 只读工具 + 多轮对话记忆）
+│   │   ├── case_rag.py        # 本地历史案例检索 + char_wb TF-IDF 语义 LRU 缓存（TTL + 版本失效）
+│   │   ├── investigator.py    # ReAct 自主调查助手（5 只读工具 + 多轮对话记忆 + Token 统计）
 │   │   ├── store.py           # SQLite 存储（版本表、预测统计、批次趋势、隔离池、簇映射、审批、审计日志）
 │   │   ├── engine.py          # CMLRAEngine（OOD、单簇导出、GPU Worker 调度、fail-closed 门控、/reload）
 │   │   ├── mcp_server.py      # 单 FastMCP 服务（7 个工具，端口 8010）
@@ -90,10 +106,14 @@ flowevo-agent/
 │   ├── pcap_to_tls_sessions.py # 并行 tshark TLS 过滤与会话切分（替代 SplitCap）
 │   ├── pcap_to_embeddings.py   # Scapy → SNI 掩码/IP 剥离 → PMI 双分支图 → CM-LRA 前向（Python 3.10）
 │   └── cmlra_worker.py         # 独立 GPU 单步增量训练 Worker（支持单簇 80/20 留出验证）
+├── eval/
+│   ├── investigator_cases.json # 15 条 5 类 ReAct 调查评测集（含护栏与多轮跟进）
+│   └── eval_report.json        # 最近一次 15-case 实测汇总报告
 └── scripts/
     ├── demo_up.sh              # 一键检查演示库并启动中文控制台
     ├── seed_demo_data.py       # 一键灌入真实 TLS 演示数据与每簇映射
     ├── auto_trigger.py         # 定时 / 未知率超阈值自动触发器（带冷却防抖）
+    ├── eval_investigator.py    # 隔离沙盒 ReAct 调查量化评测脚本
     └── run_closed_loop_demo.py # LangGraph HITL 闭环演示（Promote + Rollback）
 ```
 
@@ -124,6 +144,10 @@ python3.10 workers/pcap_to_embeddings.py \
 
 # 4. 运行 LangGraph HITL 闭环演示（上线 + 回滚，Python 3.12）
 OPENAI_API_KEY=sk-demo-not-used python3.12 scripts/run_closed_loop_demo.py
+
+# 5. 运行 15-case ReAct 调查 Agent 量化评测（Python 3.12）
+python3.12 scripts/eval_investigator.py --dry-run
+python3.12 scripts/eval_investigator.py --emb-npz /path/to/tls_s0_s1_emb.npz
 ```
 
 ---

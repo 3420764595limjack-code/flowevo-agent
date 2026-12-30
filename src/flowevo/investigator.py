@@ -100,18 +100,33 @@ def run_investigation(
 
     trace: list[dict[str, Any]] = []
     answer = ""
+    input_tokens = 0
+    output_tokens = 0
     for m in new_msgs:
-        if isinstance(m, AIMessage) and getattr(m, "tool_calls", None):
-            for tc in m.tool_calls:
-                trace.append({"tool": tc.get("name"), "args": tc.get("args")})
+        if isinstance(m, AIMessage):
+            usage = getattr(m, "usage_metadata", None) or {}
+            input_tokens += int(usage.get("input_tokens", 0) or 0)
+            output_tokens += int(usage.get("output_tokens", 0) or 0)
+            if getattr(m, "tool_calls", None):
+                for tc in m.tool_calls:
+                    trace.append({"tool": tc.get("name"), "args": tc.get("args")})
+            if m.content:
+                answer = str(m.content)
         elif isinstance(m, ToolMessage):
             if trace and "output_preview" not in trace[-1]:
                 trace[-1]["output_preview"] = str(m.content)[:220]
-        elif isinstance(m, AIMessage) and m.content:
-            answer = str(m.content)
 
     updated_history = list(history or [])
     updated_history.append(HumanMessage(content=question))
     if answer:
         updated_history.append(AIMessage(content=answer))
-    return {"answer": answer, "tool_trace": trace, "history": updated_history}
+    return {
+        "answer": answer,
+        "tool_trace": trace,
+        "history": updated_history,
+        "usage": {
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "total_tokens": input_tokens + output_tokens,
+        },
+    }

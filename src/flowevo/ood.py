@@ -130,6 +130,8 @@ class PrototypeOODDetector:
         if len(embeddings) == 0:
             return [], {}, 0
         min_size = min_cluster_size or self.min_cluster_size
+        if len(embeddings) < min_size:
+            return [], {}, len(embeddings)
         normed = self._l2_normalize(embeddings.astype(np.float32))
         labels = self._run_clustering(normed, min_size)
 
